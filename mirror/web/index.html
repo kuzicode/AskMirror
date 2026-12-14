@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>AskMirror · 魔镜</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/mirror.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <section aria-label="当前时间">
+      <div id="clock"><time id="hm"></time><span id="seconds"></span></div>
+      <div id="date"></div>
+    </section>
+    <aside>
+      <div class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="6" y="3" width="20" height="26" rx="10"/>
+          <path d="M16 9v6m-3-3h6m-7 9 8-6"/>
+        </svg>魔镜
+      </div>
+      <div id="mode">正在连接</div>
+      <button id="audio" type="button" aria-pressed="false" title="切换本机中文朗读">朗读关</button>
+    </aside>
+  </header>
+  <button type="button" id="timer" hidden title="取消计时" aria-label="取消计时">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M10 2h4m-2 3V2m0 11 3-4"/></svg>
+    <span id="remaining"></span><span aria-hidden="true">×</span>
+  </button>
+  <main>
+    <div id="preview" hidden>
+      <img id="shot" alt="待发送的单帧预览" hidden>
+      <svg id="scene" viewBox="0 0 200 112" aria-label="模拟照片" hidden>
+        <circle cx="140" cy="34" r="11"/>
+        <path d="M1 97 57 43l48 47 23-19 39 40M140 81l18-20 42 42"/>
+        <text x="14" y="22">模拟照片</text>
+      </svg>
+      <button id="remove" type="button" aria-label="移除照片">×</button>
+    </div>
+    <div id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="reply" role="status">魔镜在听，今天想问点什么？</div>
+    <p id="hint"></p>
+    <form id="form" hidden>
+      <input type="text" autocomplete="off" aria-label="输入问题" id="text" maxlength="500" placeholder="输入问题，或试试「计时 30 秒」">
+      <button type="submit" id="send" aria-label="发送">
+        <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+      </button>
+    </form>
+    <nav aria-label="交互">
+      <button type="button" id="camera" class="action" aria-keyshortcuts="c">
+        <span><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4q1 0 1 2v9q0 2-2 2H4q-2 0-2-2V9q0-2 1-2z"/><circle cx="12" cy="13" r="4"/></svg></span>
+        <small>拍照</small>
+      </button>
+      <button type="button" id="talk" class="action" aria-keyshortcuts="Space">
+        <span><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></svg></span>
+        <small>按住说话</small>
+      </button>
+      <button type="button" id="keyboard" class="action" aria-keyshortcuts="t">
+        <span><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2M5 12h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2M8 15h8"/></svg></span>
+        <small>打字</small>
+      </button>
+    </nav>
+    <button id="cancel" type="button" hidden>取消 · Esc</button>
+    <footer>空格说话　·　C 拍照　·　T 打字</footer>
+  </main>
+</body>
+</html>

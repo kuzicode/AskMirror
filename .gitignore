@@ -1,0 +1,9 @@
+# 本地专用：凭据 / 设备清单 / 采集文件和会话
+.env*
+deploy/hosts.local
+captures/
+.hermes/
+
+# 本机编译产物与系统杂项
+/mirror/askmirror
+.DS_Store
