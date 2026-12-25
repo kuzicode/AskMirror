@@ -1,0 +1,48 @@
+# Explicit opt-in. Everyone at the mirror shares tools, memory and one transcript.
+_config_version: 61
+model:
+  provider: deepseek
+  default: deepseek-flash
+  base_url: https://api.deepseek.com/v1
+gateway:
+  platforms:
+    api_server:
+      enabled: true
+      host: 127.0.0.1
+      port: 8642
+platform_toolsets:
+  api_server: [hermes-cli, catalog]
+  cli: [hermes-cli, catalog]
+  telegram: [hermes-cli, catalog]
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+terminal:
+  backend: local
+  cwd: "."
+  timeout: 180
+agent:
+  max_turns: 30
+  gateway_timeout: 285
+  gateway_timeout_warning: 0
+plugins:
+  enabled: [office-search]
+web:
+  search_backend: office-search
+compression:
+  enabled: true
+  threshold: 0.50
+  threshold_tokens: 32768
+  target_ratio: 0.30
+  protect_last_n: 10
+  proactive_prune_tokens: 24576
+auxiliary:
+  compression:
+    provider: deepseek
+    model: deepseek-flash
+  title_generation:
+    model_upgrade_enabled: false
+stt:
+  enabled: false
+logging:
+  level: WARNING

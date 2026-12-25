@@ -23,34 +23,60 @@ import (
 var assets embed.FS
 
 const (
-	address             = "127.0.0.1:8787"
-	defaultDeepSeekURL  = "https://api.deepseek.com/chat/completions"
-	defaultSpeechURL    = "https://api.openai.com/v1/audio/transcriptions"
-	defaultDirectModel  = "deepseek-flash"
-	defaultHermesModel  = "gpt-6.3-astra"
-	defaultHermesProv   = "openai-codex"
-	defaultSpeechModel  = "gpt-transcribe"
+	address            = "127.0.0.1:8787"
+	defaultDeepSeekURL = "https://api.deepseek.com/chat/completions"
+	defaultSpeechURL   = "https://api.openai.com/v1/audio/transcriptions"
+	defaultDirectModel = "deepseek-flash"
+	defaultHermesModel = "gpt-6.3-astra"
+	defaultHermesProv  = "openai-codex"
+	defaultSpeechModel = "gpt-transcribe"
 )
 
 type mirror struct {
-	upstream *gateway
-	busy     chan struct{}
-	timeout  time.Duration
+	display   *displaySession
+	upstream  *gateway
+	dashboard *dashboardService
+	officeJob officeJob
+	busy      chan struct{}
+	timeout   time.Duration
 }
 
 type modeInfo struct {
-	Demo  bool   `json:"demo"`
-	Voice bool   `json:"voice"`
-	Mode  string `json:"mode"`
-	Label string `json:"label"`
+	Demo   bool   `json:"demo"`
+	Voice  bool   `json:"voice"`
+	Mode   string `json:"mode"`
+	Label  string `json:"label"`
+	Office bool   `json:"office,omitempty"`
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) == 2 && os.Args[1] == "--check" {
+			if err := runPreflight(os.Getenv, nil, os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		log.Fatalf("unsupported arguments (only --check is supported)")
+	}
 	g, err := configure(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}
-	site := &mirror{upstream: g, busy: make(chan struct{}, 1), timeout: 45 * time.Second}
+	if err := ensureHermesSafe(g, os.Getenv, os.Stderr); err != nil {
+		log.Fatal(err)
+	}
+	dash, err := configureDashboard(os.Getenv, g == nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	site := &mirror{upstream: g, dashboard: dash, busy: make(chan struct{}, 1), timeout: 45 * time.Second}
+	if id := os.Getenv("MIRROR_DISPLAY_ID"); len(id) == 64 && g != nil {
+		site.display = &displaySession{id: id}
+	}
+	if g != nil && g.office && site.display == nil {
+		log.Fatal("office mode requires an isolated kiosk display")
+	}
 	srv := &http.Server{
 		Addr: address, Handler: site.routes(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second,
@@ -90,24 +116,28 @@ func parseUpstreamURL(raw string) (string, bool, error) {
 	}
 }
 
-func configureSpeech(env func(string) string) (speechURL, speechKey, speechModel string, enabled bool, err error) {
+func configureSpeech(env func(string) string, g *gateway) error {
 	rawURL := strings.TrimSpace(env("MIRROR_TRANSCRIBE_URL"))
-	speechKey = strings.TrimSpace(env("MIRROR_TRANSCRIBE_KEY"))
+	speechKey := strings.TrimSpace(env("MIRROR_TRANSCRIBE_KEY"))
 	if rawURL == "" && speechKey == "" {
-		return "", "", "", false, nil
+		return nil
 	}
 	if rawURL == "" {
 		rawURL = defaultSpeechURL
 	}
-	var loopback bool
-	speechURL, loopback, err = parseUpstreamURL(rawURL)
+	speechURL, loopback, err := parseUpstreamURL(rawURL)
 	if err != nil {
-		return "", "", "", false, fmt.Errorf("invalid MIRROR_TRANSCRIBE_URL: %w", err)
+		return fmt.Errorf("invalid MIRROR_TRANSCRIBE_URL: %w", err)
 	}
 	if !loopback && speechKey == "" {
-		return "", "", "", false, errors.New("remote MIRROR_TRANSCRIBE_URL requires MIRROR_TRANSCRIBE_KEY")
+		return errors.New("remote MIRROR_TRANSCRIBE_URL requires MIRROR_TRANSCRIBE_KEY")
 	}
-	return speechURL, speechKey, envOr(env, "MIRROR_TRANSCRIBE_MODEL", defaultSpeechModel), true, nil
+	g.speechURL = speechURL
+	g.speechKey = speechKey
+	g.speechModel = envOr(env, "MIRROR_TRANSCRIBE_MODEL", defaultSpeechModel)
+	g.speechLang = strings.TrimSpace(env("MIRROR_TRANSCRIBE_LANG"))
+	g.voiceEnabled = true
+	return nil
 }
 
 func configure(env func(string) string) (*gateway, error) {
@@ -130,9 +160,7 @@ func configure(env func(string) string) (*gateway, error) {
 	default:
 		return nil, errors.New("MIRROR_MODE must be demo, direct, deepseek, or hermes")
 	}
-	var err error
-	g.speechURL, g.speechKey, g.speechModel, g.voiceEnabled, err = configureSpeech(env)
-	if err != nil {
+	if err := configureSpeech(env, g); err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -155,7 +183,7 @@ func configureDirect(env func(string) string, g *gateway) error {
 	g.key = key
 	g.model = envOr(env, "MIRROR_MODEL", defaultDirectModel)
 	g.visionModel = strings.TrimSpace(env("MIRROR_VISION_MODEL"))
-	if strings.Contains(chatURL, "api.deepseek.com") {
+	if hostnameOnly(chatURL) == "api.deepseek.com" {
 		g.label = "DeepSeek 模式"
 	} else {
 		g.label = "直连模式"
@@ -172,24 +200,58 @@ func configureHermes(env func(string) string, g *gateway) error {
 	if key == "" {
 		return errors.New("hermes mode requires HERMES_API_KEY")
 	}
+	rawProv := strings.TrimSpace(env("HERMES_PROVIDER"))
+	prov := defaultHermesProv
+	if rawProv != "" {
+		if strings.EqualFold(rawProv, "default") || strings.EqualFold(rawProv, "auto") {
+			prov = ""
+		} else {
+			prov = rawProv
+		}
+	}
+	modelFallback := defaultHermesModel
+	switch strings.ToLower(prov) {
+	case "deepseek":
+		modelFallback = defaultDirectModel
+	case "":
+		modelFallback = "hermes-agent"
+	}
+	switch env("HERMES_OFFICE") {
+	case "1":
+		g.office = true
+	case "", "0":
+	default:
+		return errors.New("HERMES_OFFICE must be 0 or 1")
+	}
 	g.mode = "hermes"
 	g.chatURL = fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", port)
 	g.key = key
-	g.provider = envOr(env, "HERMES_PROVIDER", defaultHermesProv)
-	g.model = envOr(env, "HERMES_MODEL", defaultHermesModel)
-	if g.provider == defaultHermesProv {
-		g.label = "Hermes · 订阅"
-	} else {
-		g.label = "Hermes 模式"
-	}
+	g.provider = prov
+	g.model = envOr(env, "HERMES_MODEL", modelFallback)
+	g.visionModel = strings.TrimSpace(env("MIRROR_VISION_MODEL"))
+	g.label = hermesLabel(prov, g.model)
 	return nil
+}
+
+func hermesLabel(provider, model string) string {
+	switch strings.ToLower(provider) {
+	case defaultHermesProv:
+		return "Hermes · 订阅"
+	case "deepseek":
+		return "Hermes · DeepSeek"
+	default:
+		if strings.HasPrefix(strings.ToLower(model), "deepseek") {
+			return "Hermes · DeepSeek"
+		}
+		return "Hermes 模式"
+	}
 }
 
 func (m *mirror) modeSnapshot() modeInfo {
 	if m.upstream == nil {
 		return modeInfo{Demo: true, Voice: true, Mode: "demo", Label: "本机演示"}
 	}
-	return modeInfo{Demo: false, Voice: m.upstream.voiceEnabled, Mode: m.upstream.mode, Label: m.upstream.label}
+	return modeInfo{Demo: false, Voice: m.upstream.voiceEnabled, Mode: m.upstream.mode, Label: m.upstream.label, Office: m.upstream.office}
 }
 
 func (m *mirror) routes() http.Handler {
@@ -202,8 +264,25 @@ func (m *mirror) routes() http.Handler {
 	mux.HandleFunc("GET /api/mode", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, m.modeSnapshot())
 	})
-	mux.HandleFunc("POST /api/ask", m.protect(m.ask))
-	mux.HandleFunc("POST /api/transcribe", m.protect(m.transcribe))
+	mux.HandleFunc("GET /api/dashboard", m.dashboardHandler)
+	ask, dialogue := m.protect(m.ask), m.protect(m.dialogue)
+	transcribe := m.protect(m.transcribe)
+	if m.upstream != nil && m.upstream.office {
+		// The display guard verifies origin + header + per-launch capability.
+		// Office turns reserve the main session after local commands.
+		ask = m.display.only(m.ask)
+		dialogue = m.dialogue
+		transcribe = m.display.only(transcribe)
+	}
+	mux.HandleFunc("POST /api/ask", ask)
+	mux.HandleFunc("POST /api/transcribe", transcribe)
+	if m.display != nil {
+		mux.HandleFunc("POST /api/listen", m.display.only(m.listen))
+		mux.HandleFunc("POST /api/dialogue", m.display.only(dialogue))
+	} else {
+		mux.HandleFunc("POST /api/listen", http.NotFound)
+		mux.HandleFunc("POST /api/dialogue", http.NotFound)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -259,6 +338,12 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) []byte {
 	return data
 }
 
+func (m *mirror) dashboardHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), dashboardHandlerTimeout)
+	defer cancel()
+	send(w, 200, m.dashboard.snapshot(ctx))
+}
+
 func (m *mirror) ask(w http.ResponseWriter, r *http.Request) {
 	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" {
@@ -278,7 +363,24 @@ func (m *mirror) ask(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]string{"text": demoAnswer(q)})
 		return
 	}
-	text, err := m.upstream.answer(r.Context(), q)
+	if q.Image == "" {
+		if reply := m.localAnswer(r.Context(), q.Text, nil); reply != "" {
+			result(w, "ask", reply, nil)
+			return
+		}
+	}
+	ctx := r.Context()
+	if m.upstream.office {
+		job, done := m.officeJob.begin(ctx, false)
+		if job == nil {
+			fail(w, 429, officeBusy)
+			return
+		}
+		defer done()
+		ctx = job
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(officeTimeout + time.Second))
+	}
+	text, err := m.upstream.answer(ctx, q)
 	result(w, "ask", text, err)
 }
 
@@ -287,16 +389,20 @@ func (m *mirror) transcribe(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "语音转写未启用，请打字")
 		return
 	}
-	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || kind != "audio/webm" {
-		fail(w, 415, "仅支持 WebM 录音")
+	filename, ok := audioFilename(r.Header.Get("Content-Type"))
+	if !ok {
+		fail(w, 415, "仅支持 WAV 或 WebM 录音")
 		return
 	}
 	data := readBody(w, r, 2<<20)
 	if data == nil {
 		return
 	}
-	text, err := m.upstream.transcribe(r.Context(), data)
+	if filename == "voice.wav" && !validWAVHeader(data) {
+		fail(w, 400, "无效的 WAV 录音数据")
+		return
+	}
+	text, err := m.upstream.transcribe(r.Context(), data, filename)
 	result(w, "transcribe", text, err)
 }
 
@@ -332,6 +438,15 @@ func result(w http.ResponseWriter, op, text string, err error) {
 		log.Printf("mirror %s failed: invalid_text", op)
 		fail(w, 502, "未收到有效内容，请重试")
 	default:
-		send(w, 200, map[string]string{"text": strings.TrimSpace(text)})
+		out := strings.TrimSpace(text)
+		if op == "ask" {
+			out = cleanReply(out)
+		}
+		if out == "" {
+			log.Printf("mirror %s failed: invalid_text", op)
+			fail(w, 502, "未收到有效内容，请重试")
+			return
+		}
+		send(w, 200, map[string]string{"text": out})
 	}
 }

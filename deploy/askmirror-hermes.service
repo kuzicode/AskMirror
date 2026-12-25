@@ -1,0 +1,27 @@
+[Unit]
+Description=AskMirror dedicated Hermes Agent gateway (loopback)
+StartLimitIntervalSec=180
+StartLimitBurst=3
+
+[Service]
+Type=simple
+UMask=0077
+NoNewPrivileges=yes
+RuntimeDirectory=askmirror-hermes
+RuntimeDirectoryMode=0700
+WorkingDirectory=%t/askmirror-hermes
+Environment=HOME=%t/askmirror-hermes HERMES_HOME=%t/askmirror-hermes PYTHONDONTWRITEBYTECODE=1
+Environment=HERMES_IGNORE_RULES=1
+ExecStartPre=/usr/bin/install -m 600 %h/.config/askmirror/hermes/.env %t/askmirror-hermes/.env
+ExecStartPre=/usr/bin/install -m 600 %h/.local/share/askmirror/current/hermes-mirror.config.yaml.example %t/askmirror-hermes/config.yaml
+ExecStart=%h/.local/share/askmirror/venv-1.1.0/bin/hermes gateway run
+# A Pi 4 can spend nearly a minute importing Hermes before it starts listening.
+# Only check readiness here. AskMirror verifies the tools and models separately.
+ExecStartPost=/usr/bin/curl -q --noproxy "*" --silent --fail --output /dev/null --max-time 3 --retry 100 --retry-connrefused --retry-delay 1 --retry-max-time 105 http://127.0.0.1:8642/health
+TimeoutStartSec=120
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=75
+
+[Install]
+WantedBy=default.target

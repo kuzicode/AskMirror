@@ -37,6 +37,16 @@ func testMirrorWithEnv(t *testing.T, values map[string]string, round transport) 
 		}
 		m.upstream = g
 	}
+	dash, err := configureDashboard(func(k string) string {
+		if k == "MIRROR_DASHBOARD" {
+			return "demo"
+		}
+		return values[k]
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.dashboard = dash
 	return m
 }
 
@@ -124,7 +134,7 @@ func TestConfig(t *testing.T) {
 
 func TestPublicFiles(t *testing.T) {
 	m := testMirror(t, func(r *http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })
-	for path, status := range map[string]int{"/": 200, "/app.mjs": 200, "/api/mode": 200, "/config": 404, "/config/config.js": 404, "/.env": 404, "/main.go": 404, "/v1/chat/completions": 404} {
+	for path, status := range map[string]int{"/": 200, "/app.mjs": 200, "/audio.mjs": 200, "/pcm-worklet.mjs": 200, "/greetings.mjs": 200, "/dashboard.mjs": 200, "/api/mode": 200, "/api/dashboard": 200, "/config": 404, "/config/config.js": 404, "/.env": 404, "/main.go": 404, "/v1/chat/completions": 404} {
 		check(t, m, httptest.NewRequest("GET", "http://"+address+path, nil), status)
 	}
 	out := check(t, m, httptest.NewRequest("GET", "http://"+address+"/api/mode", nil), 200)
@@ -191,6 +201,9 @@ func TestDirectDeepSeekAndVisionRouting(t *testing.T) {
 		}
 		if _, hasProvider := body["provider"]; hasProvider {
 			t.Fatal("direct mode must not send Hermes provider field")
+		}
+		if body["max_tokens"] != float64(replyMaxTokens) {
+			t.Fatalf("expected max_tokens=%d, got %v", replyMaxTokens, body["max_tokens"])
 		}
 		models = append(models, body["model"].(string))
 		return response(200, `{"choices":[{"message":{"content":"收到","reasoning_content":"private-reasoning"}}]}`)
@@ -287,6 +300,206 @@ func TestTranscription(t *testing.T) {
 	check(t, m, req(), 503)
 }
 
+func sampleWAV() string {
+	buf := make([]byte, 44+32)
+	copy(buf[0:4], "RIFF")
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	copy(buf[36:40], "data")
+	return string(buf)
+}
+
+func TestTranscriptionWAVAndLanguage(t *testing.T) {
+	wav := sampleWAV()
+	m := testMirrorWithEnv(t, map[string]string{
+		"MIRROR_MODE":             "direct",
+		"DEEPSEEK_API_KEY":        "deepseek-test",
+		"MIRROR_TRANSCRIBE_URL":   "https://api.example.com/v1/audio/transcriptions",
+		"MIRROR_TRANSCRIBE_KEY":   "speech-test",
+		"MIRROR_TRANSCRIBE_MODEL": "FunAudioLLM/SenseVoiceSmall",
+		"MIRROR_TRANSCRIBE_LANG":  "zh",
+	}, func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer speech-test" {
+			t.Fatalf("missing bearer key")
+		}
+		if err := r.ParseMultipartForm(4096); err != nil {
+			t.Fatal(err)
+		}
+		file, h, err := r.FormFile("file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		if err != nil || string(data) != wav || h.Filename != "voice.wav" || r.FormValue("model") != "FunAudioLLM/SenseVoiceSmall" || r.FormValue("language") != "zh" {
+			t.Fatalf("unexpected wav multipart form: name=%q model=%q lang=%q", h.Filename, r.FormValue("model"), r.FormValue("language"))
+		}
+		return response(200, `{"text":"今天天气怎么样"}`)
+	})
+	if got := check(t, m, postRequest("/api/transcribe", "audio/wav", wav), 200); got != "{\"text\":\"今天天气怎么样\"}\n" {
+		t.Fatal(got)
+	}
+	check(t, m, postRequest("/api/transcribe", "audio/wav", "not-a-wav"), 400)
+	check(t, m, postRequest("/api/transcribe", "audio/wav", wav[:44]), 400)
+}
+
+func TestHermesDeepSeekAndDefaultProvider(t *testing.T) {
+	photo := samplePhoto(t)
+	var seen []map[string]any
+	m := testMirrorWithEnv(t, map[string]string{
+		"MIRROR_MODE":         "hermes",
+		"HERMES_API_KEY":      "gateway-test",
+		"HERMES_PROVIDER":     "deepseek",
+		"MIRROR_VISION_MODEL": "deepseek-flash",
+	}, func(r *http.Request) (*http.Response, error) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, body)
+		return response(200, `{"choices":[{"message":{"content":"你好"}}]}`)
+	})
+	out := check(t, m, httptest.NewRequest("GET", "http://"+address+"/api/mode", nil), 200)
+	if !strings.Contains(out, `"label":"Hermes · DeepSeek"`) {
+		t.Fatalf("expected Hermes · DeepSeek label, got %s", out)
+	}
+	check(t, m, ask(`{"text":"在吗"}`), 200)
+	if len(seen) != 1 || seen[0]["provider"] != "deepseek" || seen[0]["model"] != "deepseek-flash" {
+		t.Fatalf("unexpected hermes deepseek request: %+v", seen)
+	}
+
+	var defaultBody map[string]any
+	mDefault := testMirrorWithEnv(t, map[string]string{
+		"MIRROR_MODE":         "hermes",
+		"HERMES_API_KEY":      "gateway-test",
+		"HERMES_PROVIDER":     "default",
+		"HERMES_MODEL":        "deepseek-v4-pro",
+		"MIRROR_VISION_MODEL": "deepseek-flash",
+	}, func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&defaultBody); err != nil {
+			t.Fatal(err)
+		}
+		return response(200, `{"choices":[{"message":{"content":"看到了"}}]}`)
+	})
+	check(t, mDefault, ask(`{"text":"看","image":"`+photo+`"}`), 200)
+	if _, hasProv := defaultBody["provider"]; hasProv || defaultBody["model"] != "deepseek-flash" {
+		t.Fatalf("expected omitted provider and vision model override, got %+v", defaultBody)
+	}
+	mDefaultNoModel := testMirrorWithEnv(t, map[string]string{
+		"MIRROR_MODE":     "hermes",
+		"HERMES_API_KEY":  "gateway-test",
+		"HERMES_PROVIDER": "default",
+	}, func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&defaultBody); err != nil {
+			t.Fatal(err)
+		}
+		return response(200, `{"choices":[{"message":{"content":"好"}}]}`)
+	})
+	check(t, mDefaultNoModel, ask(`{"text":"你好"}`), 200)
+	if defaultBody["model"] != "hermes-agent" {
+		t.Fatalf("expected hermes-agent fallback when HERMES_PROVIDER=default, got %+v", defaultBody)
+	}
+}
+
+func TestPreflightHermesCheck(t *testing.T) {
+	baseEnv := map[string]string{
+		"MIRROR_MODE":         "hermes",
+		"HERMES_API_KEY":      "gateway-test",
+		"HERMES_PROVIDER":     "deepseek",
+		"HERMES_MODEL":        "deepseek-flash",
+		"MIRROR_WEATHER_NAME": "私密区名",
+		"MIRROR_WEATHER_LAT":  "31.23",
+		"MIRROR_WEATHER_LON":  "121.47",
+		"MIRROR_DASHBOARD":    "live",
+	}
+	envFn := func(k string) string { return baseEnv[k] }
+
+	var safeOut bytes.Buffer
+	safeClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer gateway-test" {
+			t.Fatalf("missing bearer token on %s", r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/v1/toolsets":
+			return response(200, `{"toolsets":[{"name":"terminal","enabled":false},{"name":"file","enabled":false}]}`)
+		case "/api/model/options":
+			return response(200, `{"models":[{"id":"deepseek-flash"}]}`)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+			return nil, nil
+		}
+	})}
+	if err := runPreflight(envFn, safeClient, &safeOut); err != nil {
+		t.Fatalf("expected safe preflight pass, got %v\n%s", err, safeOut.String())
+	}
+	for _, secret := range []string{"gateway-test", "私密区名", "31.23", "121.47"} {
+		if strings.Contains(safeOut.String(), secret) {
+			t.Fatalf("preflight leaked private field %q:\n%s", secret, safeOut.String())
+		}
+	}
+	if !strings.Contains(safeOut.String(), "listed deepseek-flash") || !strings.Contains(safeOut.String(), "check: ok") {
+		t.Fatalf("unexpected preflight output:\n%s", safeOut.String())
+	}
+
+	var unsafeOut bytes.Buffer
+	unsafeClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		return response(200, `{"toolsets":[{"name":"terminal","enabled":true},{"name":"memory","enabled":true}]}`)
+	})}
+	if err := runPreflight(envFn, unsafeClient, &unsafeOut); err == nil || !strings.Contains(err.Error(), "terminal") {
+		t.Fatalf("expected unsafe toolset error, got err=%v out=%s", err, unsafeOut.String())
+	}
+
+	// Fail-closed checks: map-of-arrays, unrecognized schema, and dangerous toolset even if allowlisted.
+	for _, body := range []string{
+		`{"toolsets":{"terminal":["run_command"]}}`,
+		`{"unexpected":123}`,
+		`{"toolsets":[{"name":"skills","enabled":true}]}`,
+		`{"toolsets":[{"name":"clock","enabled":true}]}`,
+	} {
+		var buf bytes.Buffer
+		c := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			return response(200, body)
+		})}
+		if err := runPreflight(envFn, c, &buf); err == nil {
+			t.Fatalf("expected fail-closed block for %s, got output:\n%s", body, buf.String())
+		}
+	}
+
+	// Explicit allowlist permits benign non-dangerous toolset, but still rejects dangerous skills.
+	allowEnv := func(k string) string {
+		if k == "HERMES_ALLOWED_TOOLSETS" {
+			return "clock,skills"
+		}
+		return baseEnv[k]
+	}
+	var allowOut bytes.Buffer
+	allowClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v1/toolsets":
+			return response(200, `{"toolsets":[{"name":"clock","enabled":true}]}`)
+		default:
+			return response(200, `{"models":["deepseek-flash"]}`)
+		}
+	})}
+	if err := runPreflight(allowEnv, allowClient, &allowOut); err != nil {
+		t.Fatalf("expected allowlisted safe toolset to pass, got %v", err)
+	}
+	skillsClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		return response(200, `{"toolsets":[{"name":"skills","enabled":true}]}`)
+	})}
+	if err := runPreflight(allowEnv, skillsClient, &allowOut); err == nil {
+		t.Fatal("dangerous toolset skills must remain blocked even if allowlisted")
+	}
+
+	var authErrOut bytes.Buffer
+	authClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		return response(401, "private-detail")
+	})}
+	if err := runPreflight(envFn, authClient, &authErrOut); err == nil || strings.Contains(err.Error(), "private-detail") || !strings.Contains(err.Error(), "http_401") {
+		t.Fatalf("expected sanitized 401 failure, got %v", err)
+	}
+}
+
 func TestUpstreamFailuresAndSanitizedLogs(t *testing.T) {
 	var logs bytes.Buffer
 	prev := log.Writer()
@@ -326,5 +539,21 @@ func TestUpstreamFailuresAndSanitizedLogs(t *testing.T) {
 		if strings.Contains(logged, secret) {
 			t.Fatalf("sensitive string %q leaked to logs:\n%s", secret, logged)
 		}
+	}
+}
+
+func TestCleanReplyShortConstraints(t *testing.T) {
+	raw := "### 今日穿搭\n- **外搭**：薄风衣\n- `内搭`：白衬衫\n\n1. 出门不用带伞。"
+	if got := cleanReply(raw); got != "今日穿搭 外搭：薄风衣 内搭：白衬衫 出门不用带伞。" {
+		t.Fatalf("unexpected cleaned markdown reply: %q", got)
+	}
+	longSentence := strings.Repeat("今天天气不错，适合散步。", 10) + strings.Repeat("还有一段很长的补充说明", 10)
+	cleaned := cleanReply(longSentence)
+	if len([]rune(cleaned)) > replyMaxRunes || !strings.HasSuffix(cleaned, "。") {
+		t.Fatalf("expected clean sentence truncation <= %d runes, got %d: %q", replyMaxRunes, len([]rune(cleaned)), cleaned)
+	}
+	noPunct := strings.Repeat("字", replyMaxRunes+20)
+	if got := cleanReply(noPunct); len([]rune(got)) != replyMaxRunes || !strings.HasSuffix(got, "…") {
+		t.Fatalf("expected ellipsis truncation to %d runes, got %d: %q", replyMaxRunes, len([]rune(got)), got)
 	}
 }

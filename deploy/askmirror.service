@@ -1,0 +1,19 @@
+[Unit]
+Description=AskMirror display and local API
+Wants=askmirror-hermes.service
+After=askmirror-hermes.service
+StartLimitIntervalSec=180
+StartLimitBurst=6
+
+[Service]
+Type=simple
+UMask=0077
+RuntimeDirectory=askmirror-kiosk
+RuntimeDirectoryMode=0700
+WorkingDirectory=%h/.local/share/askmirror/current
+ExecStart=/bin/sh ./pi-kiosk.sh --env %h/.config/askmirror/mirror.env --bin ./askmirror --profile %t/askmirror-kiosk/chromium --incognito
+# pi-kiosk.sh cleans up its children and exits with 128 + SIGTERM on stop.
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20

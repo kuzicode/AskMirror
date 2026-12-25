@@ -134,3 +134,11 @@ test("speech synthesis never falls back to a remote voice", t => {
   voices.push({lang:"zh-CN",localService:true})
   assert.equal(localVoice(),voices[2])
 })
+
+test("timer never joins the digits of a decimal duration", () => {
+  assert.deepEqual(timerCommand("计时 1.5 分钟。"), { seconds: 90 })
+  assert.deepEqual(timerCommand("1点25分钟倒计时"), { seconds: 75 })
+  assert.deepEqual(timerCommand("计时1.5秒"), { invalid: true })
+  assert.deepEqual(timerCommand("计时60.1分钟"), { invalid: true })
+  assert.deepEqual(timerCommand("计时1,5分钟"), { invalid: true })
+})

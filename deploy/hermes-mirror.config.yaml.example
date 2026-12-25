@@ -1,0 +1,69 @@
+# AskMirror 镜面专用受限 Hermes Agent 配置参考模板（严守 IO2 / IO3）
+# 请在树莓派上使用独立的镜面 Hermes 账号/HOME 目录（例如 ~/.hermes-mirror），
+# 切勿把带终端/文件/MCP/技能权限的日常 Hermes 实例暴露给镜面服务。
+#
+# 1. 配套环境变量（放入独立目录的 .env，严禁提交到仓库）：
+#    API_SERVER_ENABLED=true
+#    API_SERVER_HOST=127.0.0.1
+#    API_SERVER_PORT=8642
+#    API_SERVER_KEY="用 openssl rand -hex 24 生成强随机密钥"
+#    DEEPSEEK_API_KEY="你的 DeepSeek API Key"
+#
+# 2. 启动 Gateway 后，AskMirror（--check 及正常启动）会强制执行 Fail-Closed 核权：
+#    - 调用 GET /v1/toolsets，默认要求已启用工具集为空；任何未显式放行或高危工具集均直接拦截；
+#    - 调用 GET /api/model/options，核验 deepseek-flash（及 MIRROR_VISION_MODEL）可用。
+#    - 不同 Hermes 版本的配置字段略有差异，务必以实机 `./askmirror --check` 输出为准。
+
+# Hermes Agent v1.1.0 的配置版本。缺失时网关会将文件视为旧版并尝试迁移。
+_config_version: 61
+
+model:
+  provider: deepseek
+  default: deepseek-flash
+  base_url: https://api.deepseek.com/v1
+
+gateway:
+  platforms:
+    api_server:
+      enabled: true
+      host: 127.0.0.1
+      port: 8642
+
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+skills:
+  project_discovery: false
+curator:
+  enabled: false
+auxiliary:
+  background_review:
+    enabled: false
+  title_generation:
+    model_upgrade_enabled: false
+stt:
+  enabled: false
+model_catalog:
+  enabled: false
+logging:
+  level: WARNING
+
+# Hermes v1.x API Server 平台级工具白名单（空列表 = 镜面纯对话，禁止一切本机/外连工具）
+platform_toolsets:
+  api_server: []
+
+agent:
+  gateway_timeout: 40
+  gateway_timeout_warning: 0
+  max_turns: 2
+  disabled_toolsets:
+    - terminal
+    - file
+    - browser
+    - memory
+    - mcp
+    - skills
+    - web
+    - cronjob
+    - delegation
+    - messaging

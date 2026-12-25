@@ -43,10 +43,30 @@ function waitVideoReady(video, signal) {
   })
 }
 
+export function raceAbort(promise, signal) {
+  signal.throwIfAborted()
+  let onAbort
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  return Promise.race([promise, aborted]).finally(() => {
+    signal.removeEventListener("abort", onAbort)
+  })
+}
+
 export async function withStream(constraints, signal, use, devices = navigator.mediaDevices) {
   if (!devices?.getUserMedia) throw new Error("当前浏览器无法访问设备")
   signal.throwIfAborted()
-  const stream = await devices.getUserMedia(constraints)
+  const request = devices.getUserMedia(constraints)
+  let stream
+  try {
+    stream = await raceAbort(request, signal)
+  } catch (err) {
+    // getUserMedia itself cannot be aborted. Dispose of any late grant.
+    if (signal.aborted) request.then(stop, () => {})
+    throw err
+  }
   try {
     // A browser permission prompt can resolve after the button has been released.
     signal.throwIfAborted()

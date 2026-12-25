@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-14
+last_updated: 2026-12-21
 status: active
 ---
 
@@ -19,5 +19,6 @@ status: active
 - [x] 打字、按住说话、本地中文口语计时、拍照预热与预览确认、发送与取消。修正快捷键聚焦误输入和 SVG 预览隐藏（见 [ISS-001](./issues.md#iss-001)）。
 - [x] 用合成数据和内存 HTTP 替身验证 DeepSeek API 图文/视觉分流、Hermes `openai-codex` 路由、独立转写、异常、超时、同源、脱敏日志和凭据隔离。
 - [x] Go 离线单元测试（含 `-race` 与覆盖率）、`go vet`、Node 前端与采样测试及 Linux ARM64 交叉编译通过。
+- [x] 精简 pass（CH3）：初始原型无超限业务文件、死代码或调试残留。
 
 尚未进行真实媒体采集、云端计费调用、Hermes 联调或树莓派实机测量。

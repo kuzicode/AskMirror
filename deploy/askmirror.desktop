@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=AskMirror
+Exec=/usr/bin/systemctl --user --no-block start askmirror.service
+Terminal=false
