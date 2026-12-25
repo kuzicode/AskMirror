@@ -6,7 +6,9 @@
 
 **本项目当前为“方案类实验版本”**——它不是成品消费硬件，而是一套**可立即在开发机跑通的原型 + 透明的硬件/交互/模型选型蓝图**，欢迎一起实测硬件、打磨交互、共建家庭 AI 镜面方案。
 
-![AskMirror 硬件形态参考（手工单向镜与竖屏木框）](pics/demo.png)
+<p align="center">
+  <img src="pics/askmirror.png" alt="AskMirror 魔镜实机全景" width="384">
+</p>
 
 ---
 
